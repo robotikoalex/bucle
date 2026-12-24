@@ -39,6 +39,22 @@ extension URL {
     static var compatTemporaryDirectory: URL {
         FileManager.default.temporaryDirectory
     }
+
+    /// URL.host(percentEncoded:) (iOS 16). Sin argumento, codificado.
+    func compatHost(percentEncoded: Bool = true) -> String? {
+        guard let host else { return nil }
+        return percentEncoded
+            ? host.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? host
+            : host.removingPercentEncoding ?? host
+    }
+
+    /// URL.path(percentEncoded:) (iOS 16).
+    func compatPath(percentEncoded: Bool) -> String {
+        if percentEncoded {
+            return URLComponents(url: self, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? path
+        }
+        return path
+    }
 }
 
 extension Task where Success == Never, Failure == Never {

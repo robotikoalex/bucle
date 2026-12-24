@@ -247,11 +247,13 @@ def transform_swift(path, s):
     s = transform_duration_literals(s)
 
     # Foundation iOS 16
-    s, n = re.subn(r"\.appending\(path:\s*([^,)]+),\s*directoryHint:\s*\.isDirectory\)", r".appendingPathComponent(\1, isDirectory: true)", s); bump("appending path dir", n)
-    s, n = re.subn(r"\.appending\(path:\s*([^,)]+),\s*directoryHint:\s*\.notDirectory\)", r".appendingPathComponent(\1, isDirectory: false)", s)
-    s, n = re.subn(r"\.appending\(path:\s*", ".appendingPathComponent(", s); bump("appending path", n)
-    s, n = re.subn(r"\.path\(percentEncoded:\s*false\)", ".path", s); bump("path percentEncoded", n)
-    s, n = re.subn(r"\.host\(percentEncoded:\s*false\)", ".host", s); bump("host percentEncoded", n)
+    s = transform_appending_path(s)
+    s, n = re.subn(r"\.path\(percentEncoded:", ".compatPath(percentEncoded:", s); bump("path percentEncoded", n)
+    s, n = re.subn(r"\.host\(percentEncoded:", ".compatHost(percentEncoded:", s); bump("host percentEncoded", n)
+    s, n = re.subn(r"\.host\(\)", ".compatHost()", s); bump("host()", n)
+    # Instant.duration(to: .now) -> resta de instantes TimeInterval.
+    s, n = re.subn(r"([A-Za-z_][A-Za-z0-9_.]*)\.duration\(to:\s*\.now\)", r"(CompatClock.now - \1)", s); bump("duration(to: .now)", n)
+    s, n = re.subn(r"([A-Za-z_][A-Za-z0-9_.]*)\.duration\(to:\s*CompatClock\.now\)", r"(CompatClock.now - \1)", s)
     s, n = re.subn(r"\bTimeZone\.gmt\b", "TimeZone(secondsFromGMT: 0)!", s)
     # Directorios estáticos de URL (iOS 16) -> shims FileManager.
     for name in ("applicationSupportDirectory", "cachesDirectory", "documentsDirectory", "temporaryDirectory"):
@@ -334,6 +336,59 @@ def transform_duration_literals(s):
         out.append(f"({inner})" if factor is None else f"(({inner}) / {factor})")
         pos = i + 1
         bump(f".{m.group(1)} literal")
+    out.append(s[pos:])
+    return "".join(out)
+
+
+def transform_appending_path(s):
+    """`.appending(path: X, directoryHint: .isDirectory)` ->
+    `.appendingPathComponent(X, isDirectory: true)`; sin hint, sin isDirectory.
+    X puede llevar interpolaciones y paréntesis anidados."""
+    out = []
+    pos = 0
+    for m in re.finditer(r"\.appending\(path:\s*", s):
+        if m.start() < pos:
+            continue
+        # Argumentos hasta el paréntesis que cierra la llamada.
+        depth = 1
+        i = m.end()
+        in_str = False
+        esc = False
+        comma = None
+        while i < len(s) and depth > 0:
+            c = s[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+            else:
+                if c == '"':
+                    in_str = True
+                elif c in "([{":
+                    depth += 1
+                elif c in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif c == "," and depth == 1 and comma is None:
+                    comma = i
+            i += 1
+        if comma is not None:
+            expr = s[m.end() : comma].strip()
+            rest = s[comma + 1 : i]
+            hint = re.search(r"directoryHint:\s*\.(isDirectory|notDirectory)", rest)
+            is_dir = "true" if hint and hint.group(1) == "isDirectory" else "false"
+            replacement = f".appendingPathComponent({expr}, isDirectory: {is_dir})"
+        else:
+            expr = s[m.end() : i].strip()
+            replacement = f".appendingPathComponent({expr})"
+        out.append(s[pos : m.start()])
+        out.append(replacement)
+        pos = i + 1
+        bump("appending path")
     out.append(s[pos:])
     return "".join(out)
 
