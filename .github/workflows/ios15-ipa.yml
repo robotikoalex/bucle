@@ -1,0 +1,109 @@
+name: BitChord iOS 15 IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios15-ipa
+  cancel-in-progress: true
+
+env:
+  UPSTREAM: https://github.com/maanya145/BitChord-iOS.git
+  UPSTREAM_SHA: c6affaf
+  DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Clone upstream BitChord iOS (pinned)
+        run: |
+          git clone --filter=blob:none "$UPSTREAM" upstream
+          cd upstream
+          git checkout "$UPSTREAM_SHA"
+          git log -1 --oneline
+
+      - name: Apply iOS 15 backport codemod
+        run: python3 tools/backport_ios15.py upstream compat
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          ls /Applications | grep -i xcode || true
+
+      - name: Build Release (unsigned)
+        id: build
+        run: |
+          set +e
+          cd upstream
+          xcodebuild build \
+            -workspace BitChord.xcworkspace \
+            -scheme BitChord \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .derived-release \
+            -clonedSourcePackagesDirPath .spm \
+            -skipPackagePluginValidation -skipMacroValidation \
+            -jobs 3 \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            > ../build.log 2>&1
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+          tail -50 ../build.log
+
+      - name: Summarize errors
+        if: always()
+        run: |
+          python3 tools/summarize_log.py build.log > errors.txt || true
+          wc -l errors.txt build.log || true
+          head -200 errors.txt || true
+
+      - name: Package IPA (ad-hoc signed)
+        if: steps.build.outputs.exit == '0'
+        run: |
+          APP="upstream/.derived-release/Build/Products/Release-iphoneos/BitChord.app"
+          test -d "$APP"
+          STAGE="$(mktemp -d)"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP" "$STAGE/Payload/"
+          STAGED="$STAGE/Payload/BitChord.app"
+          # Remove extensions that need newer OS features if present.
+          rm -rf "$STAGED/PlugIns"
+          find "$STAGED" -name "*.framework" -type d -prune | while read -r fw; do
+            codesign --force --sign - --timestamp=none "$fw" || true
+          done
+          codesign --force --sign - --timestamp=none \
+            --entitlements upstream/App/Config/BitChord.entitlements "$STAGED" || \
+          codesign --force --sign - --timestamp=none "$STAGED"
+          mkdir -p out
+          (cd "$STAGE" && zip -qry - Payload) > out/BitChord-iOS15.ipa
+          ls -lh out/BitChord-iOS15.ipa
+          /usr/libexec/PlistBuddy -c "Print MinimumOSVersion" "$STAGED/Info.plist" || true
+          otool -l "$STAGED/BitChord" | grep -A3 LC_BUILD_VERSION || true
+          otool -L "$STAGED/BitChord" > out/linked-libraries.txt || true
+
+      - name: Publish release with IPA and log
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ios15-${{ github.run_number }}"
+          TITLE="BitChord iOS15 build ${{ github.run_number }} (exit ${{ steps.build.outputs.exit }})"
+          mkdir -p out
+          cp errors.txt out/errors.txt 2>/dev/null || echo "no errors file" > out/errors.txt
+          # Trimmed full log tail for diagnosis without huge assets.
+          tail -c 4000000 build.log > out/build-tail.log 2>/dev/null || true
+          gh release create "$TAG" --title "$TITLE" \
+            --notes "Backport a iPadOS 15. Build exit: ${{ steps.build.outputs.exit }}. Commit host: ${{ github.sha }}" \
+            out/* || gh release upload "$TAG" out/* --clobber
