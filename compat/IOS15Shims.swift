@@ -16,6 +16,31 @@ enum CompatClock {
     }
 }
 
+extension TimeInterval {
+    /// Duration.components (iOS 16) sobre segundos en coma flotante.
+    var components: (seconds: Int64, attoseconds: Int64) {
+        let whole = Int64(self)
+        let fraction = self - Double(whole)
+        return (whole, Int64(fraction * 1_000_000_000_000_000_000))
+    }
+}
+
+extension URL {
+    /// URL.applicationSupportDirectory y hermanas (iOS 16) vía FileManager.
+    static var compatApplicationSupportDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    }
+    static var compatCachesDirectory: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    }
+    static var compatDocumentsDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    static var compatTemporaryDirectory: URL {
+        FileManager.default.temporaryDirectory
+    }
+}
+
 extension Task where Success == Never, Failure == Never {
     /// Task.sleep(for:) con duración en segundos (iOS 15).
     static func sleep(for seconds: TimeInterval) async throws {

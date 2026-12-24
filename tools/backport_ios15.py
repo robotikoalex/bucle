@@ -242,10 +242,9 @@ def transform_swift(path, s):
     s, n = re.subn(r"(->\s*)Duration\b", r"\1TimeInterval", s)
     s, n = re.subn(r"\[Duration\]", "[TimeInterval]", s)
     s, n = re.subn(r"\bDuration\.zero\b", "0", s)
-    # Literales .seconds(x) / .milliseconds(x) de Duration (no DetailText.seconds)
-    s, n = re.subn(r"(?<![A-Za-z0-9_.])\.seconds\(([^()]*(?:\([^()]*\)[^()]*)*)\)", r"(\1)", s); bump(".seconds literal", n)
-    s, n = re.subn(r"(?<![A-Za-z0-9_.])\.milliseconds\(([^()]*(?:\([^()]*\)[^()]*)*)\)", r"((\1) / 1000)", s); bump(".milliseconds literal", n)
-    s, n = re.subn(r"(?<![A-Za-z0-9_.])\.microseconds\(([^()]*(?:\([^()]*\)[^()]*)*)\)", r"((\1) / 1000000)", s)
+    # Literales .seconds(x) / .milliseconds(x) de Duration (no DetailText.seconds),
+    # con paréntesis anidados a cualquier profundidad: escáner balanceado.
+    s = transform_duration_literals(s)
 
     # Foundation iOS 16
     s, n = re.subn(r"\.appending\(path:\s*([^,)]+),\s*directoryHint:\s*\.isDirectory\)", r".appendingPathComponent(\1, isDirectory: true)", s); bump("appending path dir", n)
@@ -254,6 +253,10 @@ def transform_swift(path, s):
     s, n = re.subn(r"\.path\(percentEncoded:\s*false\)", ".path", s); bump("path percentEncoded", n)
     s, n = re.subn(r"\.host\(percentEncoded:\s*false\)", ".host", s); bump("host percentEncoded", n)
     s, n = re.subn(r"\bTimeZone\.gmt\b", "TimeZone(secondsFromGMT: 0)!", s)
+    # Directorios estáticos de URL (iOS 16) -> shims FileManager.
+    for name in ("applicationSupportDirectory", "cachesDirectory", "documentsDirectory", "temporaryDirectory"):
+        s, n = re.subn(rf"\bURL\.{name}\b", f"URL.compat{name[0].upper()}{name[1:]}", s)
+        bump(f"URL.{name}", n)
     s, n = re.subn(r"Locale\.Language\(identifier:\s*([^)]+)\)\.characterDirection", r"Locale(identifier: \1).characterDirection", s)
     # Locale.Language + languageCode?.identifier se resuelve en el sitio concreto si aparece.
 
@@ -289,6 +292,50 @@ def transform_swift(path, s):
             if "App/BitChord" in rel or "BitChordKit/Sources" in rel:
                 s = ensure_import(s, "Perception")
     return s
+
+
+def transform_duration_literals(s):
+    """`.seconds(x)` -> `(x)`, `.milliseconds(x)` -> `((x) / 1000)`, etc.
+    Solo cuando el punto no va pegado a un identificador (DetailText.seconds
+    y ReplayText.minutes quedan intactos)."""
+    factors = {"seconds": None, "milliseconds": "1000", "microseconds": "1000000", "nanoseconds": "1000000000"}
+    out = []
+    pos = 0
+    for m in re.finditer(r"(?<![A-Za-z0-9_.])\.(seconds|milliseconds|microseconds|nanoseconds)\(", s):
+        if m.start() < pos:
+            continue
+        open_paren = m.end() - 1
+        depth = 0
+        i = open_paren
+        in_str = False
+        esc = False
+        while i < len(s):
+            c = s[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+            else:
+                if c == '"':
+                    in_str = True
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+            i += 1
+        inner = s[open_paren + 1 : i]
+        factor = factors[m.group(1)]
+        out.append(s[pos : m.start()])
+        out.append(f"({inner})" if factor is None else f"(({inner}) / {factor})")
+        pos = i + 1
+        bump(f".{m.group(1)} literal")
+    out.append(s[pos:])
+    return "".join(out)
 
 
 def transform_sharelink(s):
@@ -407,6 +454,64 @@ def patch_special_files():
             s = s[:cut].rstrip() + "\n"
         write(p, s)
         bump("SystemIntents trimmed")
+    # Regex de Swift (iOS 16) -> NSRegularExpression en los 3 sitios que lo usan.
+    p = ROOT / "BitChordKit/Sources/BitChordCore/Models/Song.swift"
+    if p.exists():
+        s = read(p)
+        s = s.replace(
+            """    public static func resized(_ url: String?, to px: Int) -> String? {
+        guard let url else { return nil }
+        return url.replacing(sizeHint, with: "w\\(px)-h\\(px)")
+    }""",
+            """    public static func resized(_ url: String?, to px: Int) -> String? {
+        guard let url else { return nil }
+        return sizeHint.stringByReplacingMatches(
+            in: url, range: NSRange(url.startIndex..., in: url),
+            withTemplate: "w\\(px)-h\\(px)")
+    }""",
+        )
+        s = s.replace(
+            "    nonisolated(unsafe) private static let sizeHint = #/w\\d+-h\\d+/#",
+            "    private static let sizeHint = try! NSRegularExpression(pattern: \"w\\\\d+-h\\\\d+\")",
+        )
+        s = s.replace(
+            """        let separator = #/\\s*,\\s*|\\s+&\\s+|\\s+＆\\s+/#
+        guard let match = credit.firstMatch(of: separator) else {
+            return blankFallback(credit.trimmingCharacters(in: .whitespaces), credit)
+        }
+        let first = credit[..<match.range.lowerBound].trimmingCharacters(in: .whitespaces)""",
+            """        let separator = try! NSRegularExpression(pattern: "\\\\s*,\\\\s*|\\\\s+&\\\\s+|\\\\s+＆\\\\s+")
+        guard let match = separator.firstMatch(
+            in: credit, range: NSRange(credit.startIndex..., in: credit)),
+            let range = Range(match.range, in: credit) else {
+            return blankFallback(credit.trimmingCharacters(in: .whitespaces), credit)
+        }
+        let first = credit[..<range.lowerBound].trimmingCharacters(in: .whitespaces)""",
+        )
+        write(p, s)
+        bump("Song.swift regex")
+    p = ROOT / "App/BitChord/Features/Onboarding/WelcomeCovers.swift"
+    if p.exists():
+        s = read(p)
+        s = s.replace(
+            """        let template = #/(https://is\\d-ssl\\.mzstatic\\.com/image/thumb/Music[^"\\\\]+?)/\\{w\\}x\\{h\\}[a-z]*\\.\\{f\\}/#
+        var seen = Set<Substring>()
+        return html.matches(of: template).compactMap { match in
+            guard seen.insert(match.output.1).inserted else { return nil }
+            return URL(string: "\\(match.output.1)/\\(pixels)x\\(pixels)bb.jpg")
+        }""",
+            """        let template = try! NSRegularExpression(
+            pattern: "(https://is\\\\d-ssl\\\\.mzstatic\\\\.com/image/thumb/Music[^\\"\\\\\\\\]+?)/\\\\{w\\\\}x\\\\{h\\\\}[a-z]*\\\\.\\\\{f\\\\}")
+        var seen = Set<Substring>()
+        return template.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap { match in
+            guard match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: html) else { return nil }
+            let base = html[range]
+            guard seen.insert(base).inserted else { return nil }
+            return URL(string: "\\(base)/\\(pixels)x\\(pixels)bb.jpg")
+        }""",
+        )
+        write(p, s)
+        bump("WelcomeCovers regex")
     # Vistas de widget: fuera de la app en fase 1 (sin extensión).
     for name in ("WidgetViews.swift", "LockScreenWidgetViews.swift"):
         p = ROOT / "App/Shared" / name
