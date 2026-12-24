@@ -623,7 +623,9 @@ def main():
         shutil.copy(shims_src, ROOT / "App/BitChord/IOS15Shims.swift")
         bump("shims app")
         for module_dir in sorted((ROOT / "BitChordKit/Sources").iterdir()):
-            if module_dir.is_dir():
+            # AutomixAnalyzer es C++: un .swift ahí rompe la resolución SPM
+            # ("mixed language source files"). No necesita shims Swift.
+            if module_dir.is_dir() and module_dir.name != "AutomixAnalyzer":
                 shutil.copy(shims_src, module_dir / "IOS15Shims.swift")
                 bump("shims kit module")
 
