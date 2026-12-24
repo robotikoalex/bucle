@@ -37,3 +37,4 @@ probarlo en el iPad.
 <!-- run 2 murió sin runner (internal server error); este commit relanza el build. -->
 
 <!-- run 5 murió sin runner macOS (capacidad); este commit relanza el build. -->
+<!-- run 6 tampoco consiguió runner macOS; relanzando. -->
