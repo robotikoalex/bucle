@@ -33,3 +33,5 @@ En cada push, Actions:
 
 El resultado se instala con TrollStore. No está verificado en hardware hasta
 probarlo en el iPad.
+
+<!-- run 2 murió sin runner (internal server error); este commit relanza el build. -->
